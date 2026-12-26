@@ -1,0 +1,8 @@
+{
+    "name": "Seasonvar",
+    "description": "Seasonvar.ru – russische Serien mit HD-Qualität",
+    "manifestVersion": 1,
+    "pluginLists": [
+        "https://raw.githubusercontent.com/arthurdiwiwi13-a11y/seasonvar-extension/builds/plugins.json"
+    ]
+}
