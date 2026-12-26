@@ -6,7 +6,6 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
 import org.jsoup.nodes.Document
-import org.jsoup.nodes.Element
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
@@ -14,7 +13,6 @@ import java.util.Base64
 class SeasonvarProvider : MainAPI() {
     override var mainUrl = "https://seasonvar.ru"
     override var name = "Seasonvar"
-    override var lang = "ru"
     override val hasMainPage = true
     override val hasDownloadSupport = false
     override val supportedTypes = setOf(TvType.TvSeries)
@@ -70,14 +68,12 @@ class SeasonvarProvider : MainAPI() {
         val year = doc.selectFirst("span:contains(Вышел)")?.text()?.trim()
             ?.replace(Regex("[^0-9]"), "")?.toIntOrNull()
 
-        // Folgen aus arEpisodes auslesen
         val episodes = parseEpisodes(doc, url)
 
         return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
             this.posterUrl = poster
             this.plot = plot
             this.year = year
-            this.lang = "ru"
         }
     }
 
@@ -88,17 +84,14 @@ class SeasonvarProvider : MainAPI() {
 
         val arEpisodesJson = extractJsonObject(scriptText, "arEpisodes") ?: return emptyList()
         val plJson = extractPlMap(scriptText)
-        val data4play = extractJsonObject(scriptText, "data4play")
 
-        val secureMark = data4play?.optString("secureMark").orEmpty()
-        val time = data4play?.optString("time").orEmpty()
-        val serialIdMatch = Regex("/serial-(\\d+)-").find(pageUrl)
+        val seasonMatch = Regex("(\\d+)-season").find(pageUrl)
+        val season = seasonMatch?.groupValues?.get(1)?.toIntOrNull() ?: 1
 
         val result = mutableListOf<Episode>()
 
         for (transKey in arEpisodesJson.keys()) {
             val transObj = arEpisodesJson.optJSONObject(transKey) ?: continue
-            val transName = transKey
             val plPath = plJson[transKey] ?: plJson["0"]
 
             val epKeys = transObj.keys()
@@ -107,8 +100,6 @@ class SeasonvarProvider : MainAPI() {
                 val epData = transObj.optJSONObject(epKey) ?: continue
                 val epTitle = epData.optString("title").ifBlank { epKey }
                 val epNumber = Regex("^(\\d+)").find(epKey)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                val seasonMatch = Regex("(\\d+)-season").find(pageUrl)
-                val season = seasonMatch?.groupValues?.get(1)?.toIntOrNull() ?: 1
 
                 val dataString = buildString {
                     append(pageUrl).append("|")
@@ -126,12 +117,11 @@ class SeasonvarProvider : MainAPI() {
         }
 
         return result.ifEmpty {
-            // Fallback: video src auf der Seite
             doc.selectFirst("video source, video[src]")?.attr("src")?.takeIf { it.isNotBlank() }?.let { videoUrl ->
                 listOf(newEpisode("$pageUrl|fallback|1|$videoUrl") {
                     this.name = "Folge 1"
                     this.episode = 1
-                    this.season = 1
+                    this.season = season
                 })
             } ?: emptyList()
         }
@@ -154,7 +144,6 @@ class SeasonvarProvider : MainAPI() {
 
         val referer = pageUrl
 
-        // Fallback: direkte Video-URL
         if (transKey == "fallback") {
             val videoUrl = plPathRaw.let { if (it.startsWith("//")) "https:$it" else it }
             if (videoUrl.startsWith("http")) {
@@ -186,7 +175,6 @@ class SeasonvarProvider : MainAPI() {
             val title = obj.optString("title")
             val file = obj.optString("file")
 
-            // Passende Folge über id oder Titel-Index matchen
             if (id == epKey || title.contains(epKey) || epKey.contains(id)) {
                 val directUrl = decodeFileUrl(file)
                 if (directUrl != null) {
