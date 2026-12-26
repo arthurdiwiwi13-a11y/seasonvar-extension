@@ -41,15 +41,19 @@ subprojects {
     }
 
     android {
+        namespace = "de.venice.seasonvar"
         compileSdk = 35
+
         defaultConfig {
             minSdk = 21
             targetSdk = 35
         }
+
         compileOptions {
             sourceCompatibility = JavaVersion.VERSION_17
             targetCompatibility = JavaVersion.VERSION_17
         }
+
         tasks.withType<KotlinJvmCompile> {
             compilerOptions {
                 jvmTarget.set(JvmTarget.JVM_17)
