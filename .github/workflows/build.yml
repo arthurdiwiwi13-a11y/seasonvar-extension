@@ -3,14 +3,10 @@ name: Build
 on:
   push:
     branches: [ "main" ]
-    paths-ignore:
-      - "*.md"
-      - "*.txt"
   workflow_dispatch:
 
-concurrency:
-  group: "build"
-  cancel-in-progress: true
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -21,12 +17,26 @@ jobs:
         with:
           path: src
 
-      - name: Checkout builds branch
+      - name: Ensure builds branch exists and checkout
         uses: actions/checkout@v4
         with:
           ref: builds
           path: builds
         continue-on-error: true
+        id: checkout_builds
+
+      - name: Create builds branch if missing
+        if: steps.checkout_builds.outcome == 'failure'
+        run: |
+          mkdir -p builds
+          cd builds
+          git init
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+          git checkout -b builds
+          git commit --allow-empty -m "Initialize builds branch"
+          git remote add origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+          git push origin builds
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -36,29 +46,22 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools'
 
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
         working-directory: src
 
-      - name: Clean old builds
-        run: rm -rf ./builds/* || true
-
-      - name: Build plugins
-        run: ./gradlew make
-        working-directory: src
-
-      - name: Generate plugins.json
-        run: ./gradlew makePluginsJson
+      - name: Build plugins and generate plugins.json
+        run: |
+          ./gradlew make
+          ./gradlew makePluginsJson
         working-directory: src
 
       - name: Copy build artifacts
         run: |
-          mkdir -p ./builds
-          find ./src -name "*.cs3" -exec cp {} ./builds/ \;
-          find ./src -name "plugins.json" -exec cp {} ./builds/ \;
+          mkdir -p builds
+          find src -name "*.cs3" -exec cp {} builds/ \;
+          find src -name "plugins.json" -exec cp {} builds/ \;
 
       - name: Push to builds branch
         uses: peaceiris/actions-gh-pages@v4
