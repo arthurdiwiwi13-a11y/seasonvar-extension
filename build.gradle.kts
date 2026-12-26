@@ -13,15 +13,15 @@ buildscript {
     dependencies {
         classpath("com.android.tools.build:gradle:8.7.3")
         classpath("com.github.recloudstream:gradle:-SNAPSHOT")
-        // Entscheidend: Die CloudStream-Bibliothek erfordert Kotlin 2.4.0
-        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.0")
+        // Kompatibel mit AGP 8.7.3 (R8 8.7.18) und der CloudStream-Bibliothek
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.0")
     }
 }
 
 allprojects {
     repositories {
         google()
-        maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        mavenCentral()
         maven("https://jitpack.io")
     }
 }
@@ -49,13 +49,12 @@ subprojects {
             targetSdk = 35
         }
         compileOptions {
-            // Die CloudStream-Bibliothek erfordert JVM 11
-            sourceCompatibility = JavaVersion.VERSION_11
-            targetCompatibility = JavaVersion.VERSION_11
+            sourceCompatibility = JavaVersion.VERSION_1_8
+            targetCompatibility = JavaVersion.VERSION_1_8
         }
         tasks.withType<KotlinJvmCompile> {
             compilerOptions {
-                jvmTarget.set(JvmTarget.JVM_11)
+                jvmTarget.set(JvmTarget.JVM_1_8)
                 freeCompilerArgs.addAll(
                     "-Xno-call-assertions",
                     "-Xno-param-assertions",
@@ -69,9 +68,9 @@ subprojects {
         val implementation by configurations
         implementation("com.github.recloudstream.cloudstream:library:-SNAPSHOT")
         implementation(kotlin("stdlib"))
-        implementation("com.github.Blatzar:NiceHttp:0.4.13")
-        implementation("org.jsoup:jsoup:1.18.1")
-        implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.17.2")
+        implementation("com.github.Blatzar:NiceHttp:0.4.11")
+        implementation("org.jsoup:jsoup:1.18.3")
+        implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.13.1")
         implementation("com.github.teamnewpipe:NewPipeExtractor:v0.25.2")
     }
 }
