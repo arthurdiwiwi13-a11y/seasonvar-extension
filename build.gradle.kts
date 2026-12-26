@@ -1,4 +1,4 @@
-import com.android.build.gradle.BaseExtension
+import com.android.build.api.dsl.LibraryExtension
 import com.lagradost.cloudstream3.gradle.CloudstreamExtension
 import org.gradle.api.tasks.Delete
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -28,8 +28,8 @@ allprojects {
 fun Project.cloudstream(configuration: CloudstreamExtension.() -> Unit) =
     extensions.getByName<CloudstreamExtension>("cloudstream").configuration()
 
-fun Project.android(configuration: BaseExtension.() -> Unit) =
-    extensions.getByName<BaseExtension>("android").configuration()
+fun Project.android(configuration: LibraryExtension.() -> Unit) =
+    extensions.getByName<LibraryExtension>("android").configuration()
 
 subprojects {
     apply(plugin = "com.android.library")
@@ -44,7 +44,6 @@ subprojects {
         compileSdk = 35
         defaultConfig {
             minSdk = 21
-            targetSdk = 35
         }
         compileOptions {
             sourceCompatibility = JavaVersion.VERSION_11
@@ -60,12 +59,17 @@ subprojects {
                 )
             }
         }
+        lint {
+            targetSdk = 35
+        }
     }
 
     dependencies {
         val implementation by configurations
+        val compileOnly by configurations
         implementation("com.github.recloudstream.cloudstream:library:-SNAPSHOT")
         implementation(kotlin("stdlib"))
+        compileOnly("org.jspecify:jspecify:1.0.0")
         implementation("com.github.Blatzar:NiceHttp:0.4.13")
         implementation("org.jsoup:jsoup:1.18.1")
         implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.17.2")
