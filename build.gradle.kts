@@ -33,7 +33,7 @@ fun Project.android(configuration: LibraryExtension.() -> Unit) =
 
 subprojects {
     apply(plugin = "com.android.library")
-    apply(plugin = "kotlin-android")
+    // WICHTIG: apply(plugin = "kotlin-android") entfernt – AGP 9 hat Kotlin integriert
     apply(plugin = "com.lagradost.cloudstream3.gradle")
 
     cloudstream {
