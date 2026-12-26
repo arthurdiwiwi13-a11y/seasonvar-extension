@@ -28,14 +28,15 @@ jobs:
         with:
           packages: 'platform-tools'
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x ./gradlew
-        working-directory: src
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
 
       - name: Build plugins and generate plugins.json
         run: |
-          ./gradlew make
-          ./gradlew makePluginsJson
+          gradle make
+          gradle makePluginsJson
         working-directory: src
 
       - name: Copy build artifacts
