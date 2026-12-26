@@ -13,8 +13,8 @@ buildscript {
     dependencies {
         classpath("com.android.tools.build:gradle:8.7.3")
         classpath("com.github.recloudstream:gradle:-SNAPSHOT")
-        // Entscheidend: Diese Version ist mit AGP 8.7.3 kompatibel
-        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.0")
+        // Entscheidend: Die CloudStream-Bibliothek erfordert Kotlin 2.4.0
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.0")
     }
 }
 
@@ -49,12 +49,13 @@ subprojects {
             targetSdk = 35
         }
         compileOptions {
-            sourceCompatibility = JavaVersion.VERSION_1_8
-            targetCompatibility = JavaVersion.VERSION_1_8
+            // Die CloudStream-Bibliothek erfordert JVM 11
+            sourceCompatibility = JavaVersion.VERSION_11
+            targetCompatibility = JavaVersion.VERSION_11
         }
         tasks.withType<KotlinJvmCompile> {
             compilerOptions {
-                jvmTarget.set(JvmTarget.JVM_1_8) // CloudStream erfordert 1.8
+                jvmTarget.set(JvmTarget.JVM_11)
                 freeCompilerArgs.addAll(
                     "-Xno-call-assertions",
                     "-Xno-param-assertions",
@@ -68,9 +69,9 @@ subprojects {
         val implementation by configurations
         implementation("com.github.recloudstream.cloudstream:library:-SNAPSHOT")
         implementation(kotlin("stdlib"))
-        implementation("com.github.Blatzar:NiceHttp:0.4.11")
-        implementation("org.jsoup:jsoup:1.18.3")
-        implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.13.1")
+        implementation("com.github.Blatzar:NiceHttp:0.4.13")
+        implementation("org.jsoup:jsoup:1.18.1")
+        implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.17.2")
         implementation("com.github.teamnewpipe:NewPipeExtractor:v0.25.2")
     }
 }
