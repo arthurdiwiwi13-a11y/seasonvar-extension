@@ -1,7 +1,9 @@
 import com.android.build.api.dsl.LibraryExtension
 import com.lagradost.cloudstream3.gradle.CloudstreamExtension
+import org.gradle.api.plugins.JavaPluginExtension
 import org.gradle.api.tasks.Delete
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 buildscript {
@@ -13,6 +15,7 @@ buildscript {
     dependencies {
         classpath("com.android.tools.build:gradle:9.0.0")
         classpath("com.github.recloudstream:gradle:-SNAPSHOT")
+        // Kotlin 2.3.21 ist mit der R8-Version von AGP 9.0.0 kompatibel
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.3.21")
     }
 }
@@ -28,12 +31,21 @@ allprojects {
 fun Project.cloudstream(configuration: CloudstreamExtension.() -> Unit) =
     extensions.getByName<CloudstreamExtension>("cloudstream").configuration()
 
-fun Project.android(configuration: LibraryExtension.() -> Unit) =
-    extensions.getByName<LibraryExtension>("android").configuration()
+fun Project.android(configuration: LibraryExtension.() -> Unit) {
+    extensions.getByName<LibraryExtension>("android").apply {
+        project.extensions.findByType(JavaPluginExtension::class.java)?.apply {
+            // AGP 9 benötigt Java 17 zum Ausführen, auch wenn der Bytecode auf Java 11 zielt
+            toolchain {
+                languageVersion.set(JavaLanguageVersion.of(17))
+            }
+        }
+        configuration()
+    }
+}
 
 subprojects {
     apply(plugin = "com.android.library")
-    // WICHTIG: apply(plugin = "kotlin-android") entfernt – AGP 9 hat Kotlin integriert
+    // apply(plugin = "kotlin-android") entfällt – AGP 9 hat Kotlin integriert
     apply(plugin = "com.lagradost.cloudstream3.gradle")
 
     cloudstream {
@@ -56,7 +68,8 @@ subprojects {
                 freeCompilerArgs.addAll(
                     "-Xno-call-assertions",
                     "-Xno-param-assertions",
-                    "-Xno-receiver-assertions"
+                    "-Xno-receiver-assertions",
+                    "-Xannotation-default-target=param-property"
                 )
             }
         }
