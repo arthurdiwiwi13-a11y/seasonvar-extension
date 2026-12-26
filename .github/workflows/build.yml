@@ -17,7 +17,7 @@ jobs:
         with:
           path: src
 
-      - name: Ensure builds branch exists and checkout
+      - name: Checkout builds branch (may fail if missing)
         uses: actions/checkout@v4
         with:
           ref: builds
