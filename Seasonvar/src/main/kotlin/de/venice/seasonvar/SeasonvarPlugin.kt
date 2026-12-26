@@ -1,12 +1,11 @@
 package de.venice.seasonvar
 
-import android.content.Context
+import com.lagradost.cloudstream3.plugins.BasePlugin
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
-import com.lagradost.cloudstream3.plugins.Plugin
 
 @CloudstreamPlugin
-class SeasonvarPlugin : Plugin() {
-    override fun load(context: Context) {
+class SeasonvarPlugin : BasePlugin() {
+    override fun load() {
         registerMainAPI(SeasonvarProvider())
     }
 }
