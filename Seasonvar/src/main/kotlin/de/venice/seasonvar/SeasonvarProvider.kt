@@ -41,7 +41,6 @@ class SeasonvarProvider : MainAPI() {
                 val href = a.attr("href").let { if (it.startsWith("//")) "https:$it" else it }
                 val match = Regex("/serial-(\\d+)-").find(href) ?: return@mapNotNull null
 
-                // Titel aus mehreren Quellen, da seasonvar Listen oft ohne sichtbaren Text rendert
                 val title = a.attr("title").trim().ifBlank {
                     a.selectFirst("img")?.attr("alt")?.trim().orEmpty()
                 }.ifBlank {
@@ -104,7 +103,7 @@ class SeasonvarProvider : MainAPI() {
             ?.let { Regex("\\d{4}").find(it)?.value?.toIntOrNull() }
 
         val currentSeason = extractSeasonFromUrl(url)
-        val seasons = parseSeasons(doc, url, currentSeason)
+        val seasons = parseSeasons(doc, currentSeason)
         val episodes = parseEpisodes(doc, url, currentSeason)
 
         return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
@@ -115,11 +114,11 @@ class SeasonvarProvider : MainAPI() {
         }
     }
 
-    private fun parseSeasons(doc: Document, pageUrl: String, currentSeason: Int): List<SeasonData> {
-        val seasonRegex = Regex("/serial-[^\"']*?-0*(\\d+)-+se[az]son\\.html")
+    private fun parseSeasons(doc: Document, currentSeason: Int): List<SeasonData> {
+        // Erweiterte Regex, die verschiedene Trennzeichen und Schreibweisen erlaubt
+        val seasonRegex = Regex("/serial-[^\"']*?(\\d+)-+se[az]son\\.html")
         val found = linkedMapOf<Int, String>()
 
-        // 1. Normale <a>-Links zu Staffelseiten
         doc.select("a[href*=-season.html], a[href*=-sezon.html]").forEach { a ->
             val href = a.attr("href")
             val match = seasonRegex.find(href) ?: return@forEach
@@ -129,7 +128,6 @@ class SeasonvarProvider : MainAPI() {
             }
         }
 
-        // 2. <option>-Elemente (falls die Staffelauswahl als Dropdown gerendert wird)
         doc.select("option[value*=-season.html], option[value*=-sezon.html]").forEach { opt ->
             val value = opt.attr("value")
             val match = seasonRegex.find(value) ?: return@forEach
@@ -139,7 +137,6 @@ class SeasonvarProvider : MainAPI() {
             }
         }
 
-        // 3. Fallback: 1 bis zur aktuellen Staffel, damit CloudStream immer eine Auswahl zeigt
         if (found.isEmpty()) {
             for (i in 1..currentSeason) {
                 found[i] = "Staffel $i"
@@ -150,7 +147,7 @@ class SeasonvarProvider : MainAPI() {
     }
 
     private fun extractSeasonFromUrl(url: String): Int {
-        return Regex("-0*(\\d+)-+se[az]son")
+        return Regex("-(\\d+)-+se[az]son")
             .find(url)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } ?: 1
     }
 
