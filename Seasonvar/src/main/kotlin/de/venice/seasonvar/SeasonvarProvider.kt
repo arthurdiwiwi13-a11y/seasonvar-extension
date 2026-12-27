@@ -3,11 +3,12 @@ package de.venice.seasonvar
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
-import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
-import org.jsoup.nodes.Document
+import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import java.util.Base64
 
 class SeasonvarProvider : MainAPI() {
@@ -21,6 +22,12 @@ class SeasonvarProvider : MainAPI() {
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         private val headers = mapOf("User-Agent" to MOBILE_UA)
+
+        // Müll-Marker, die seasonvar in die #2-Base64-Tokens einbaut:
+        // "ololo" -> //b2xvbG8=, "grid" -> //Z3JpZA==
+        private val KNOWN_MARKERS = listOf("ololo", "grid")
+            .map { "//" + Base64.getEncoder().encodeToString(it.toByteArray()) }
+        private val GENERIC_MARKER = Regex("//[A-Za-z0-9+]{2,40}?={1,2}")
     }
 
     // ── Startseite ──────────────────────────────────────────
@@ -38,9 +45,31 @@ class SeasonvarProvider : MainAPI() {
                 val title = a.text().trim().ifBlank {
                     a.selectFirst("img")?.attr("alt")?.trim().orEmpty()
                 }.ifBlank { "Serie ${match.groupValues[1]}" }
-                newTvSeriesSearchResponse(title, href)
+
+                val poster = extractPoster(a)
+
+                newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
+                    if (poster != null) this.posterUrl = poster
+                }
             }
             .distinctBy { it.url }
+    }
+
+    private fun extractPoster(a: Element): String? {
+        val img = a.selectFirst("img") ?: return null
+        val candidates = listOf(
+            img.attr("data-src"),
+            img.attr("data-original"),
+            img.attr("data-lazy-src"),
+            img.attr("src"),
+            img.attr("srcset").substringBefore(" ")
+        )
+        for (c in candidates) {
+            if (c.isNotBlank() && !c.startsWith("data:")) {
+                return if (c.startsWith("//")) "https:$c" else c
+            }
+        }
+        return null
     }
 
     // ── Suche ───────────────────────────────────────────────
@@ -66,9 +95,13 @@ class SeasonvarProvider : MainAPI() {
         val plot = doc.selectFirst("div.pgs-sinfo-info p")?.text()?.trim()
 
         val year = doc.selectFirst("span:contains(Вышел)")?.text()?.trim()
-            ?.replace(Regex("[^0-9]"), "")?.toIntOrNull()
+            ?.let { Regex("\\d{4}").find(it)?.value?.toIntOrNull() }
 
-        val episodes = parseEpisodes(doc, url)
+        // Season aus der URL ziehen: -4-season, -0-season, -012-sezon, -00001---sezon usw.
+        val season = Regex("-0*(\\d+)-+se[az]son")
+            .find(url)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+
+        val episodes = parseEpisodes(doc, url, season)
 
         return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
             this.posterUrl = poster
@@ -77,53 +110,89 @@ class SeasonvarProvider : MainAPI() {
         }
     }
 
-    private fun parseEpisodes(doc: Document, pageUrl: String): List<Episode> {
-        val scriptText = doc.select("script").map { it.data() }.firstOrNull {
-            it.contains("arEpisodes")
-        } ?: return emptyList()
-
-        val arEpisodesJson = extractJsonObject(scriptText, "arEpisodes") ?: return emptyList()
-        val plJson = extractPlMap(scriptText)
-
-        val seasonMatch = Regex("(\\d+)-season").find(pageUrl)
-        val season = seasonMatch?.groupValues?.get(1)?.toIntOrNull() ?: 1
-
+    private suspend fun parseEpisodes(doc: Document, pageUrl: String, season: Int): List<Episode> {
+        val plMap = extractPlMap(doc)
+        val transNames = extractTransNames(doc)
+        val multipleTrans = plMap.size > 1
         val result = mutableListOf<Episode>()
 
-        for (transKey in arEpisodesJson.keys()) {
-            val transObj = arEpisodesJson.optJSONObject(transKey) ?: continue
-            val plPath = plJson[transKey] ?: plJson["0"]
+        for ((transId, plPath) in plMap) {
+            val plistUrl = if (plPath.startsWith("http")) plPath
+            else "$mainUrl${if (plPath.startsWith("/")) "" else "/"}$plPath"
 
-            val epKeys = transObj.keys()
-            while (epKeys.hasNext()) {
-                val epKey = epKeys.next()
-                val epData = transObj.optJSONObject(epKey) ?: continue
-                val epTitle = epData.optString("title").ifBlank { epKey }
-                val epNumber = Regex("^(\\d+)").find(epKey)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-
-                val dataString = buildString {
-                    append(pageUrl).append("|")
-                    append(transKey).append("|")
-                    append(epKey).append("|")
-                    append(plPath.orEmpty())
-                }
-
-                result.add(newEpisode(dataString) {
-                    this.name = epTitle
-                    this.episode = epNumber
-                    this.season = season
-                })
+            val playlistText = try {
+                app.get(plistUrl, headers = headers, referer = pageUrl).text
+            } catch (e: Exception) {
+                continue
             }
+
+            val arr = try {
+                JSONArray(playlistText)
+            } catch (e: Exception) {
+                continue
+            }
+
+            val transName = transNames[transId]
+                ?: if (transId == "0") "Стандартный" else "Перевод $transId"
+
+            collectEpisodes(arr, pageUrl, season, transName, multipleTrans, result)
         }
 
-        return result.ifEmpty {
-            doc.selectFirst("video source, video[src]")?.attr("src")?.takeIf { it.isNotBlank() }?.let { videoUrl ->
-                listOf(newEpisode("$pageUrl|fallback|1|$videoUrl") {
-                    this.name = "Folge 1"
-                    this.episode = 1
-                    this.season = season
-                })
-            } ?: emptyList()
+        if (result.isEmpty()) {
+            // Fallback: direktes <video>-Tag auf der Seite
+            doc.selectFirst("video source, video[src]")?.attr("src")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { videoUrl ->
+                    val data = JSONObject().apply {
+                        put("pageUrl", pageUrl)
+                        put("token", videoUrl)
+                    }.toString()
+                    result.add(newEpisode(data) {
+                        this.name = "Folge 1"
+                        this.episode = 1
+                        this.season = season
+                    })
+                }
+        }
+
+        return result
+    }
+
+    private fun collectEpisodes(
+        arr: JSONArray,
+        pageUrl: String,
+        season: Int,
+        transName: String,
+        multipleTrans: Boolean,
+        out: MutableList<Episode>
+    ) {
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+
+            // Verschachtelte folder-Chunks rekursiv abarbeiten
+            val folder = obj.optJSONArray("folder")
+            if (folder != null) {
+                collectEpisodes(folder, pageUrl, season, transName, multipleTrans, out)
+                continue
+            }
+
+            val token = obj.optString("file")
+            if (token.isBlank()) continue
+
+            val rawTitle = obj.optString("title").ifBlank { "Episode ${obj.optString("id")}" }
+            val epNum = obj.optString("id").toIntOrNull() ?: (out.size + 1)
+            val name = if (multipleTrans && transName.isNotBlank()) "$transName: $rawTitle" else rawTitle
+
+            val data = JSONObject().apply {
+                put("pageUrl", pageUrl)
+                put("token", token)
+            }.toString()
+
+            out.add(newEpisode(data) {
+                this.name = name
+                this.episode = epNum
+                this.season = season
+            })
         }
     }
 
@@ -134,93 +203,95 @@ class SeasonvarProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val parts = data.split("|")
-        if (parts.size < 4) return false
-
-        val pageUrl = parts[0]
-        val transKey = parts[1]
-        val epKey = parts[2]
-        val plPathRaw = parts[3]
-
-        val referer = pageUrl
-
-        if (transKey == "fallback") {
-            val videoUrl = plPathRaw.let { if (it.startsWith("//")) "https:$it" else it }
-            if (videoUrl.startsWith("http")) {
-                callback(newExtractorLink(name, name, videoUrl, ExtractorLinkType.VIDEO) {
-                    this.referer = referer
-                    this.quality = Qualities.Unknown.value
-                })
-                return true
-            }
-            return false
-        }
-
-        if (plPathRaw.isBlank()) return false
-
-        val plistUrl = if (plPathRaw.startsWith("http")) plPathRaw
-        else "$mainUrl${if (plPathRaw.startsWith("/")) "" else "/"}$plPathRaw"
-
-        val playlistDoc = app.get(plistUrl, headers = headers, referer = referer).text
-        val jsonArray = try {
-            JSONArray(playlistDoc)
+        val obj = try {
+            JSONObject(data)
         } catch (e: Exception) {
             return false
         }
 
-        var found = false
-        for (i in 0 until jsonArray.length()) {
-            val obj = jsonArray.optJSONObject(i) ?: continue
-            val id = obj.optString("id")
-            val title = obj.optString("title")
-            val file = obj.optString("file")
+        val pageUrl = obj.optString("pageUrl")
+        val token = obj.optString("token")
+        if (token.isBlank()) return false
 
-            if (id == epKey || title.contains(epKey) || epKey.contains(id)) {
-                val directUrl = decodeFileUrl(file)
-                if (directUrl != null) {
-                    callback(newExtractorLink(name, name, directUrl, ExtractorLinkType.VIDEO) {
-                        this.referer = referer
-                        this.quality = Qualities.Unknown.value
-                        this.headers = mapOf("User-Agent" to MOBILE_UA)
-                    })
-                    found = true
+        val directUrl = decodeToken(token) ?: return false
+
+        callback(newExtractorLink(name, name, directUrl, ExtractorLinkType.VIDEO) {
+            this.referer = pageUrl
+            this.quality = Qualities.Unknown.value
+            this.headers = mapOf("User-Agent" to MOBILE_UA)
+        })
+        return true
+    }
+
+    private fun decodeToken(token: String): String? {
+        if (!token.startsWith("#2")) return token.takeIf { it.startsWith("http") }
+
+        var cleaned = token.substring(2)
+
+        // Bekannte Müll-Marker entfernen, bis sich nichts mehr ändert
+        var changed = true
+        while (changed) {
+            changed = false
+            for (marker in KNOWN_MARKERS) {
+                if (cleaned.contains(marker)) {
+                    cleaned = cleaned.replace(marker, "")
+                    changed = true
                 }
             }
         }
 
-        return found
+        var decoded = tryDecodeBase64(cleaned)
+        if (decoded == null) {
+            // Generischer Fallback: // + kurzes Base64 mit Padding
+            val generic = cleaned.replace(GENERIC_MARKER, "")
+            decoded = tryDecodeBase64(generic)
+        }
+
+        return decoded?.let { if (it.startsWith("//")) "https:$it" else it }
     }
 
-    private fun decodeFileUrl(file: String): String? {
-        if (!file.startsWith("#2")) return file.takeIf { it.startsWith("http") }
-        val b64 = file.substring(2).trim()
+    private fun tryDecodeBase64(value: String): String? {
+        val noPad = value.trimEnd('=')
+        val padded = noPad + "=".repeat((4 - noPad.length % 4) % 4)
         return try {
-            val decoded = String(Base64.getDecoder().decode(b64))
-            if (decoded.startsWith("//")) "https:$decoded" else decoded
+            String(Base64.getDecoder().decode(padded))
         } catch (e: Exception) {
             null
         }
     }
 
     // ── Hilfsfunktionen ─────────────────────────────────────
-    private fun extractJsonObject(script: String, varName: String): JSONObject? {
-        val regex = Regex("$varName\\s*=\\s*(\\{.*?\\})\\s*;", RegexOption.DOT_MATCHES_ALL)
-        val match = regex.find(script) ?: return null
-        return try {
-            JSONObject(match.groupValues[1])
-        } catch (e: Exception) {
-            null
+    private fun extractPlMap(doc: Document): Map<String, String> {
+        val html = doc.html()
+        val map = linkedMapOf<String, String>()
+
+        // var pl = {'0': "/playls2/.../plist.txt?time="};
+        val baseRegex = Regex("var\\s+pl\\s*=\\s*\\{\\s*['\"]?0['\"]?\\s*:\\s*['\"]([^'\"]+)['\"]")
+        baseRegex.find(html)?.let {
+            map["0"] = it.groupValues[1].replace("&amp;", "&")
         }
+
+        // pl[2] = '...' bzw. pl['2'] = '...'
+        val extraRegex1 = Regex("pl\\[(\\d+)\\]\\s*=\\s*['\"]([^'\"]+)['\"]")
+        extraRegex1.findAll(html).forEach {
+            map[it.groupValues[1]] = it.groupValues[2].replace("&amp;", "&")
+        }
+
+        val extraRegex2 = Regex("pl\\['(\\d+)'\\]\\s*=\\s*['\"]([^'\"]+)['\"]")
+        extraRegex2.findAll(html).forEach {
+            map[it.groupValues[1]] = it.groupValues[2].replace("&amp;", "&")
+        }
+
+        return map
     }
 
-    private fun extractPlMap(script: String): Map<String, String> {
-        val map = mutableMapOf<String, String>()
-        val baseRegex = Regex("var\\s+pl\\s*=\\s*\\{\\s*['\"]0['\"]\\s*:\\s*['\"]([^'\"]+)['\"]")
-        baseRegex.find(script)?.let { map["0"] = it.groupValues[1] }
-
-        val extraRegex = Regex("pl\\[(\\d+)\\]\\s*=\\s*['\"]([^'\"]+)['\"]")
-        extraRegex.findAll(script).forEach { map[it.groupValues[1]] = it.groupValues[2] }
-
+    private fun extractTransNames(doc: Document): Map<String, String> {
+        val map = linkedMapOf<String, String>()
+        doc.select("ul.pgs-trans li[data-translate]").forEach { li ->
+            val id = li.attr("data-translate")
+            val name = li.text().trim()
+            if (id.isNotBlank() && name.isNotBlank()) map[id] = name
+        }
         return map
     }
 }
