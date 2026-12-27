@@ -40,9 +40,17 @@ class SeasonvarProvider : MainAPI() {
             .mapNotNull { a ->
                 val href = a.attr("href").let { if (it.startsWith("//")) "https:$it" else it }
                 val match = Regex("/serial-(\\d+)-").find(href) ?: return@mapNotNull null
-                val title = a.text().trim().ifBlank {
+
+                // Titel aus mehreren Quellen, da seasonvar Listen oft ohne sichtbaren Text rendert
+                val title = a.attr("title").trim().ifBlank {
                     a.selectFirst("img")?.attr("alt")?.trim().orEmpty()
-                }.ifBlank { "Serie ${match.groupValues[1]}" }
+                }.ifBlank {
+                    a.text().trim()
+                }.ifBlank {
+                    a.parent()?.text()?.trim().orEmpty()
+                }.ifBlank {
+                    "Serie ${match.groupValues[1]}"
+                }
 
                 val poster = extractPoster(a)
 
@@ -95,26 +103,23 @@ class SeasonvarProvider : MainAPI() {
         val year = doc.selectFirst("span:contains(Вышел)")?.text()?.trim()
             ?.let { Regex("\\d{4}").find(it)?.value?.toIntOrNull() }
 
-        val seasons = parseSeasons(doc)
         val currentSeason = extractSeasonFromUrl(url)
-
+        val seasons = parseSeasons(doc, url, currentSeason)
         val episodes = parseEpisodes(doc, url, currentSeason)
 
         return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
             this.posterUrl = poster
             this.plot = plot
             this.year = year
-            if (seasons.isNotEmpty()) {
-                this.seasonNames = seasons
-            }
+            this.seasonNames = seasons
         }
     }
 
-    private fun parseSeasons(doc: Document): List<SeasonData> {
-        // Staffel-Links auf der Seite: /serial-...-1-season.html, ...-2-season.html usw.
+    private fun parseSeasons(doc: Document, pageUrl: String, currentSeason: Int): List<SeasonData> {
         val seasonRegex = Regex("/serial-[^\"']*?-0*(\\d+)-+se[az]son\\.html")
         val found = linkedMapOf<Int, String>()
 
+        // 1. Normale <a>-Links zu Staffelseiten
         doc.select("a[href*=-season.html], a[href*=-sezon.html]").forEach { a ->
             val href = a.attr("href")
             val match = seasonRegex.find(href) ?: return@forEach
@@ -124,9 +129,24 @@ class SeasonvarProvider : MainAPI() {
             }
         }
 
-        return found.entries
-            .sortedBy { it.key }
-            .map { SeasonData(it.key, it.value) }
+        // 2. <option>-Elemente (falls die Staffelauswahl als Dropdown gerendert wird)
+        doc.select("option[value*=-season.html], option[value*=-sezon.html]").forEach { opt ->
+            val value = opt.attr("value")
+            val match = seasonRegex.find(value) ?: return@forEach
+            val num = match.groupValues[1].toIntOrNull() ?: return@forEach
+            if (num > 0 && !found.containsKey(num)) {
+                found[num] = opt.text().trim().ifBlank { "Staffel $num" }
+            }
+        }
+
+        // 3. Fallback: 1 bis zur aktuellen Staffel, damit CloudStream immer eine Auswahl zeigt
+        if (found.isEmpty()) {
+            for (i in 1..currentSeason) {
+                found[i] = "Staffel $i"
+            }
+        }
+
+        return found.entries.sortedBy { it.key }.map { SeasonData(it.key, it.value) }
     }
 
     private fun extractSeasonFromUrl(url: String): Int {
