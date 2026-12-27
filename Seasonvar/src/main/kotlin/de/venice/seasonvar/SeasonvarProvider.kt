@@ -23,8 +23,6 @@ class SeasonvarProvider : MainAPI() {
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         private val headers = mapOf("User-Agent" to MOBILE_UA)
 
-        // Müll-Marker, die seasonvar in die #2-Base64-Tokens einbaut:
-        // "ololo" -> //b2xvbG8=, "grid" -> //Z3JpZA==
         private val KNOWN_MARKERS = listOf("ololo", "grid")
             .map { "//" + Base64.getEncoder().encodeToString(it.toByteArray()) }
         private val GENERIC_MARKER = Regex("//[A-Za-z0-9+]{2,40}?={1,2}")
@@ -97,17 +95,43 @@ class SeasonvarProvider : MainAPI() {
         val year = doc.selectFirst("span:contains(Вышел)")?.text()?.trim()
             ?.let { Regex("\\d{4}").find(it)?.value?.toIntOrNull() }
 
-        // Season aus der URL ziehen: -4-season, -0-season, -012-sezon, -00001---sezon usw.
-        val season = Regex("-0*(\\d+)-+se[az]son")
-            .find(url)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+        val seasons = parseSeasons(doc)
+        val currentSeason = extractSeasonFromUrl(url)
 
-        val episodes = parseEpisodes(doc, url, season)
+        val episodes = parseEpisodes(doc, url, currentSeason)
 
         return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
             this.posterUrl = poster
             this.plot = plot
             this.year = year
+            if (seasons.isNotEmpty()) {
+                this.seasonNames = seasons
+            }
         }
+    }
+
+    private fun parseSeasons(doc: Document): List<SeasonData> {
+        // Staffel-Links auf der Seite: /serial-...-1-season.html, ...-2-season.html usw.
+        val seasonRegex = Regex("/serial-[^\"']*?-0*(\\d+)-+se[az]son\\.html")
+        val found = linkedMapOf<Int, String>()
+
+        doc.select("a[href*=-season.html], a[href*=-sezon.html]").forEach { a ->
+            val href = a.attr("href")
+            val match = seasonRegex.find(href) ?: return@forEach
+            val num = match.groupValues[1].toIntOrNull() ?: return@forEach
+            if (num > 0 && !found.containsKey(num)) {
+                found[num] = "Staffel $num"
+            }
+        }
+
+        return found.entries
+            .sortedBy { it.key }
+            .map { SeasonData(it.key, it.value) }
+    }
+
+    private fun extractSeasonFromUrl(url: String): Int {
+        return Regex("-0*(\\d+)-+se[az]son")
+            .find(url)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } ?: 1
     }
 
     private suspend fun parseEpisodes(doc: Document, pageUrl: String, season: Int): List<Episode> {
@@ -139,7 +163,6 @@ class SeasonvarProvider : MainAPI() {
         }
 
         if (result.isEmpty()) {
-            // Fallback: direktes <video>-Tag auf der Seite
             doc.selectFirst("video source, video[src]")?.attr("src")
                 ?.takeIf { it.isNotBlank() }
                 ?.let { videoUrl ->
@@ -169,7 +192,6 @@ class SeasonvarProvider : MainAPI() {
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
 
-            // Verschachtelte folder-Chunks rekursiv abarbeiten
             val folder = obj.optJSONArray("folder")
             if (folder != null) {
                 collectEpisodes(folder, pageUrl, season, transName, multipleTrans, out)
@@ -228,7 +250,6 @@ class SeasonvarProvider : MainAPI() {
 
         var cleaned = token.substring(2)
 
-        // Bekannte Müll-Marker entfernen, bis sich nichts mehr ändert
         var changed = true
         while (changed) {
             changed = false
@@ -242,7 +263,6 @@ class SeasonvarProvider : MainAPI() {
 
         var decoded = tryDecodeBase64(cleaned)
         if (decoded == null) {
-            // Generischer Fallback: // + kurzes Base64 mit Padding
             val generic = cleaned.replace(GENERIC_MARKER, "")
             decoded = tryDecodeBase64(generic)
         }
@@ -265,13 +285,11 @@ class SeasonvarProvider : MainAPI() {
         val html = doc.html()
         val map = linkedMapOf<String, String>()
 
-        // var pl = {'0': "/playls2/.../plist.txt?time="};
         val baseRegex = Regex("var\\s+pl\\s*=\\s*\\{\\s*['\"]?0['\"]?\\s*:\\s*['\"]([^'\"]+)['\"]")
         baseRegex.find(html)?.let {
             map["0"] = it.groupValues[1].replace("&amp;", "&")
         }
 
-        // pl[2] = '...' bzw. pl['2'] = '...'
         val extraRegex1 = Regex("pl\\[(\\d+)\\]\\s*=\\s*['\"]([^'\"]+)['\"]")
         extraRegex1.findAll(html).forEach {
             map[it.groupValues[1]] = it.groupValues[2].replace("&amp;", "&")
