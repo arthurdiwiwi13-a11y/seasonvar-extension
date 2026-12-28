@@ -26,9 +26,11 @@ class SeasonvarProvider : MainAPI() {
         private val KNOWN_MARKERS = listOf("ololo", "grid")
             .map { "//" + Base64.getEncoder().encodeToString(it.toByteArray()) }
         private val GENERIC_MARKER = Regex("//[A-Za-z0-9+]{2,40}?={1,2}")
+
+        private val SEASON_URL_REGEX = Regex("/serial-[^\"']*?-(\\d+)-+se[az]son\\.html")
     }
 
-    // ── Startseite ──────────────────────────────────────────
+    // ── 首页 ────────────────────────────────────────────────
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
         val doc = app.get("$mainUrl/", headers = headers).document
         val items = parseSerialLinks(doc)
@@ -61,23 +63,40 @@ class SeasonvarProvider : MainAPI() {
     }
 
     private fun extractPoster(a: Element): String? {
-        val img = a.selectFirst("img") ?: return null
-        val candidates = listOf(
-            img.attr("data-src"),
-            img.attr("data-original"),
-            img.attr("data-lazy-src"),
-            img.attr("src"),
-            img.attr("srcset").substringBefore(" ")
-        )
-        for (c in candidates) {
-            if (c.isNotBlank() && !c.startsWith("data:")) {
-                return if (c.startsWith("//")) "https:$c" else c
+        // 1. 检查 img 的各种属性
+        val img = a.selectFirst("img")
+        if (img != null) {
+            val candidates = listOf(
+                img.attr("data-src"),
+                img.attr("data-original"),
+                img.attr("data-lazy-src"),
+                img.attr("src"),
+                img.attr("srcset").substringBefore(" ")
+            )
+            for (c in candidates) {
+                if (c.isNotBlank() && !c.startsWith("data:")) {
+                    return if (c.startsWith("//")) "https:$c" else c
+                }
             }
         }
+
+        // 2. 检查 a 或内部 div 的 background-image 样式
+        val styleElements = listOfNotNull(a, a.selectFirst("div"))
+        for (el in styleElements) {
+            val style = el.attr("style")
+            if (style.contains("background-image")) {
+                val urlMatch = Regex("url\\(['\"]?(.*?)['\"]?\\)").find(style)
+                val url = urlMatch?.groupValues?.getOrNull(1)?.trim()
+                if (!url.isNullOrBlank() && !url.startsWith("data:")) {
+                    return if (url.startsWith("//")) "https:$url" else url
+                }
+            }
+        }
+
         return null
     }
 
-    // ── Suche ───────────────────────────────────────────────
+    // ── 搜索 ────────────────────────────────────────────────
     override suspend fun search(query: String): List<SearchResponse>? {
         val doc = app.get(
             "$mainUrl/search?q=${java.net.URLEncoder.encode(query, "UTF-8")}",
@@ -86,72 +105,102 @@ class SeasonvarProvider : MainAPI() {
         return parseSerialLinks(doc).ifEmpty { null }
     }
 
-    // ── Detailseite ─────────────────────────────────────────
+    // ── 详情页（核心修复）────────────────────────────────────
     override suspend fun load(url: String): LoadResponse? {
-        val doc = app.get(url, headers = headers).document
+        // 1. 从当前 URL 反推出系列主页 URL（去掉 -0008-sezon 这类后缀）
+        val seriesBaseUrl = extractSeriesBaseUrl(url)
 
-        val title = doc.selectFirst("h1.pgs-sinfo-title")?.text()?.trim()
-            ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
+        // 2. 请求系列主页，获取统一标题、海报、简介以及所有季链接
+        val seriesDoc = try {
+            app.get(seriesBaseUrl, headers = headers).document
+        } catch (e: Exception) {
+            return null
+        }
+
+        val title = seriesDoc.selectFirst("h1.pgs-sinfo-title")?.text()?.trim()
+            ?: seriesDoc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
             ?: return null
 
-        val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")
+        val poster = seriesDoc.selectFirst("meta[property=og:image]")?.attr("content")
             ?.let { if (it.startsWith("//")) "https:$it" else it }
 
-        val plot = doc.selectFirst("div.pgs-sinfo-info p")?.text()?.trim()
+        val plot = seriesDoc.selectFirst("div.pgs-sinfo-info p")?.text()?.trim()
 
-        val year = doc.selectFirst("span:contains(Вышел)")?.text()?.trim()
+        val year = seriesDoc.selectFirst("span:contains(Вышел)")?.text()?.trim()
             ?.let { Regex("\\d{4}").find(it)?.value?.toIntOrNull() }
 
-        val currentSeason = extractSeasonFromUrl(url)
-        val seasons = parseSeasons(doc, currentSeason)
-        val episodes = parseEpisodes(doc, url, currentSeason)
+        // 3. 从系列主页提取所有季的链接
+        val seasonLinks = extractSeasonLinks(seriesDoc, seriesBaseUrl)
 
-        return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
+        // 4. 遍历每个季，解析剧集并合并
+        val allEpisodes = mutableListOf<Episode>()
+        val seasonNames = mutableListOf<SeasonData>()
+
+        for ((seasonNum, seasonUrl) in seasonLinks) {
+            seasonNames.add(SeasonData(seasonNum, "Staffel $seasonNum"))
+            val seasonEpisodes = parseEpisodesForSeason(seasonUrl, seasonNum)
+            allEpisodes.addAll(seasonEpisodes)
+        }
+
+        // 如果没能提取到任何季链接（比如只有当前页），至少把当前页的剧集加进去
+        if (allEpisodes.isEmpty()) {
+            val currentSeason = extractSeasonFromUrl(url)
+            val fallbackEpisodes = parseEpisodesForSeason(url, currentSeason)
+            allEpisodes.addAll(fallbackEpisodes)
+            seasonNames.add(SeasonData(currentSeason, "Staffel $currentSeason"))
+        }
+
+        // 按季、集排序
+        allEpisodes.sortWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }))
+        seasonNames.sortBy { it.season }
+
+        return newTvSeriesLoadResponse(title, seriesBaseUrl, TvType.TvSeries, allEpisodes) {
             this.posterUrl = poster
             this.plot = plot
             this.year = year
-            this.seasonNames = seasons
+            this.seasonNames = seasonNames.ifEmpty { null }
         }
     }
 
-    private fun parseSeasons(doc: Document, currentSeason: Int): List<SeasonData> {
-        // Erweiterte Regex, die verschiedene Trennzeichen und Schreibweisen erlaubt
-        val seasonRegex = Regex("/serial-[^\"']*?(\\d+)-+se[az]son\\.html")
-        val found = linkedMapOf<Int, String>()
-
-        doc.select("a[href*=-season.html], a[href*=-sezon.html]").forEach { a ->
-            val href = a.attr("href")
-            val match = seasonRegex.find(href) ?: return@forEach
-            val num = match.groupValues[1].toIntOrNull() ?: return@forEach
-            if (num > 0 && !found.containsKey(num)) {
-                found[num] = "Staffel $num"
-            }
-        }
-
-        doc.select("option[value*=-season.html], option[value*=-sezon.html]").forEach { opt ->
-            val value = opt.attr("value")
-            val match = seasonRegex.find(value) ?: return@forEach
-            val num = match.groupValues[1].toIntOrNull() ?: return@forEach
-            if (num > 0 && !found.containsKey(num)) {
-                found[num] = opt.text().trim().ifBlank { "Staffel $num" }
-            }
-        }
-
-        if (found.isEmpty()) {
-            for (i in 1..currentSeason) {
-                found[i] = "Staffel $i"
-            }
-        }
-
-        return found.entries.sortedBy { it.key }.map { SeasonData(it.key, it.value) }
+    private fun extractSeriesBaseUrl(url: String): String {
+        // 把 .../serial-7216-dekster_pslvqje-0008-sezon.html 变成 .../serial-7216-dekster_pslvqje.html
+        return url.replace(Regex("-\\d+-+se[az]son\\.html$"), ".html")
     }
 
     private fun extractSeasonFromUrl(url: String): Int {
-        return Regex("-(\\d+)-+se[az]son")
-            .find(url)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+        return SEASON_URL_REGEX.find(url)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } ?: 1
     }
 
-    private suspend fun parseEpisodes(doc: Document, pageUrl: String, season: Int): List<Episode> {
+    private fun extractSeasonLinks(doc: Document, baseUrl: String): Map<Int, String> {
+        val map = linkedMapOf<Int, String>()
+
+        doc.select("a[href*=-season.html], a[href*=-sezon.html]").forEach { a ->
+            val href = a.attr("href")
+            val match = SEASON_URL_REGEX.find(href) ?: return@forEach
+            val num = match.groupValues[1].toIntOrNull() ?: return@forEach
+            if (num > 0 && !map.containsKey(num)) {
+                val fullUrl = if (href.startsWith("http")) href
+                else "$mainUrl${if (href.startsWith("/")) "" else "/"}$href"
+                map[num] = fullUrl
+            }
+        }
+
+        // 如果页面上没有季链接，至少用 baseUrl 作为第 1 季
+        if (map.isEmpty()) {
+            map[1] = baseUrl
+        }
+
+        return map
+    }
+
+    // ── 解析单个季的剧集 ──────────────────────────────────
+    private suspend fun parseEpisodesForSeason(seasonUrl: String, seasonNum: Int): List<Episode> {
+        val doc = try {
+            app.get(seasonUrl, headers = headers).document
+        } catch (e: Exception) {
+            return emptyList()
+        }
+
         val plMap = extractPlMap(doc)
         val transNames = extractTransNames(doc)
         val multipleTrans = plMap.size > 1
@@ -162,7 +211,7 @@ class SeasonvarProvider : MainAPI() {
             else "$mainUrl${if (plPath.startsWith("/")) "" else "/"}$plPath"
 
             val playlistText = try {
-                app.get(plistUrl, headers = headers, referer = pageUrl).text
+                app.get(plistUrl, headers = headers, referer = seasonUrl).text
             } catch (e: Exception) {
                 continue
             }
@@ -176,21 +225,22 @@ class SeasonvarProvider : MainAPI() {
             val transName = transNames[transId]
                 ?: if (transId == "0") "Стандартный" else "Перевод $transId"
 
-            collectEpisodes(arr, pageUrl, season, transName, multipleTrans, result)
+            collectEpisodes(arr, seasonUrl, seasonNum, transName, multipleTrans, result)
         }
 
+        // Fallback: 页面上的 <video> 标签
         if (result.isEmpty()) {
             doc.selectFirst("video source, video[src]")?.attr("src")
                 ?.takeIf { it.isNotBlank() }
                 ?.let { videoUrl ->
                     val data = JSONObject().apply {
-                        put("pageUrl", pageUrl)
+                        put("pageUrl", seasonUrl)
                         put("token", videoUrl)
                     }.toString()
                     result.add(newEpisode(data) {
                         this.name = "Folge 1"
                         this.episode = 1
-                        this.season = season
+                        this.season = seasonNum
                     })
                 }
         }
@@ -235,7 +285,7 @@ class SeasonvarProvider : MainAPI() {
         }
     }
 
-    // ── Stream-Auflösung ────────────────────────────────────
+    // ── 流解析 ──────────────────────────────────────────────
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -297,7 +347,7 @@ class SeasonvarProvider : MainAPI() {
         }
     }
 
-    // ── Hilfsfunktionen ─────────────────────────────────────
+    // ── 辅助函数 ────────────────────────────────────────────
     private fun extractPlMap(doc: Document): Map<String, String> {
         val html = doc.html()
         val map = linkedMapOf<String, String>()
