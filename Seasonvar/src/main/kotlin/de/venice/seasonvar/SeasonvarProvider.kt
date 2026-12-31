@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.net.URLEncoder
 import java.util.Base64
 
 class SeasonvarProvider : MainAPI() {
@@ -37,17 +38,47 @@ class SeasonvarProvider : MainAPI() {
         return newHomePageResponse(request.name, items)
     }
 
-    // ── Suche (nur die gefundene URL, keine anderen Staffeln) ──
+    // ── Suche über die JSON-API von Seasonvar ────────────────
     override suspend fun search(query: String): List<SearchResponse>? {
-        val doc = app.get(
-            "$mainUrl/search?q=${java.net.URLEncoder.encode(query, "UTF-8")}",
-            headers = headers
-        ).document
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val apiUrl = "$mainUrl/autocomplete.php?query=$encoded"
 
-        return parseSerialLinks(doc).ifEmpty { null }
+        val jsonText = try {
+            app.get(apiUrl, headers = headers).text
+        } catch (e: Exception) {
+            return null
+        }
+
+        val root = try {
+            JSONObject(jsonText)
+        } catch (e: Exception) {
+            return null
+        }
+
+        val suggestions = root.optJSONObject("suggestions") ?: return null
+        val titles = suggestions.optJSONArray("valu") ?: return null
+        val data = root.optJSONArray("data") ?: return null
+
+        val results = mutableListOf<SearchResponse>()
+        val count = minOf(titles.length(), data.length())
+
+        for (i in 0 until count) {
+            val title = titles.optString(i).trim()
+            val urlPath = data.optString(i).trim()
+            if (title.isBlank() || urlPath.isBlank()) continue
+
+            val fullUrl = if (urlPath.startsWith("http")) urlPath
+            else "$mainUrl/${urlPath.trimStart('/')}"
+
+            results.add(
+                newTvSeriesSearchResponse(title, fullUrl, TvType.TvSeries)
+            )
+        }
+
+        return results.distinctBy { it.url }.ifEmpty { null }
     }
 
-    // ── Detailseite (nur Episoden der aktuellen Seite) ───────
+    // ── Detailseite: Jede Staffel ist eine eigene Serie ──────
     override suspend fun load(url: String): LoadResponse? {
         val doc = try {
             app.get(url, headers = headers).document
