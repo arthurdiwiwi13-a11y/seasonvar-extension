@@ -1,6 +1,7 @@
 package de.venice.seasonvar
 
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.network.ProxyInterceptor
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
@@ -22,6 +23,20 @@ class SeasonvarProvider : MainAPI() {
     companion object {
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+        // ── PROXY-KONFIGURATION ─────────────────────────────────
+        // Setze USE_PROXY = false, um den Proxy zu deaktivieren.
+        private const val USE_PROXY = true
+
+        // Format: "host:port" – hier einen der oben genannten Proxys eintragen.
+        private const val PROXY_HOST = "95.66.138.21"
+        private const val PROXY_PORT = 8880
+
+        private val proxyInterceptor: ProxyInterceptor? by lazy {
+            if (USE_PROXY) ProxyInterceptor(PROXY_HOST, PROXY_PORT) else null
+        }
+        // ────────────────────────────────────────────────────────
+
         private val headers = mapOf("User-Agent" to MOBILE_UA)
 
         private val KNOWN_MARKERS = listOf("ololo", "grid")
@@ -34,7 +49,7 @@ class SeasonvarProvider : MainAPI() {
 
     // ── Startseite ──────────────────────────────────────────
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
-        val doc = app.get("$mainUrl/", headers = headers).document
+        val doc = app.get("$mainUrl/", headers = headers, interceptor = proxyInterceptor).document
         val items = parseSerialLinks(doc)
         return newHomePageResponse(request.name, items)
     }
@@ -45,7 +60,7 @@ class SeasonvarProvider : MainAPI() {
         val apiUrl = "$mainUrl/autocomplete.php?query=$encoded"
 
         val jsonText = try {
-            app.get(apiUrl, headers = headers).text
+            app.get(apiUrl, headers = headers, interceptor = proxyInterceptor).text
         } catch (e: Exception) {
             return null
         }
@@ -71,7 +86,6 @@ class SeasonvarProvider : MainAPI() {
             val fullUrl = if (urlPath.startsWith("http")) urlPath
             else "$mainUrl/${urlPath.trimStart('/')}"
 
-            // Poster aus der Serien-ID konstruieren
             val poster = buildPosterFromUrl(fullUrl)
 
             results.add(
@@ -87,7 +101,7 @@ class SeasonvarProvider : MainAPI() {
     // ── Detailseite: Jede Staffel ist eine eigene Serie ──────
     override suspend fun load(url: String): LoadResponse? {
         val doc = try {
-            app.get(url, headers = headers).document
+            app.get(url, headers = headers, interceptor = proxyInterceptor).document
         } catch (e: Exception) {
             return null
         }
@@ -117,7 +131,6 @@ class SeasonvarProvider : MainAPI() {
         }
     }
 
-    // ── Poster aus der Serien-ID bauen ──────────────────────
     private fun buildPosterFromUrl(url: String): String? {
         val id = SERIAL_ID_REGEX.find(url)?.groupValues?.get(1) ?: return null
         return "https://cdn.svstat.net/oblojka/$id.jpg"
@@ -141,7 +154,7 @@ class SeasonvarProvider : MainAPI() {
             else "$mainUrl${if (plPath.startsWith("/")) "" else "/"}$plPath"
 
             val playlistText = try {
-                app.get(plistUrl, headers = headers, referer = pageUrl).text
+                app.get(plistUrl, headers = headers, referer = pageUrl, interceptor = proxyInterceptor).text
             } catch (e: Exception) {
                 continue
             }
@@ -293,7 +306,6 @@ class SeasonvarProvider : MainAPI() {
                     "Serie ${match.groupValues[1]}"
                 }
 
-                // Poster aus der ID konstruieren
                 val poster = buildPosterFromUrl(href)
 
                 newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
