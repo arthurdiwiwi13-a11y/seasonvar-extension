@@ -1,0 +1,22 @@
+[
+    {
+        "url": "https://raw.githubusercontent.com/arthurdiwiwi13-a11y/seasonvar-extension/builds/Seasonvar.cs3",
+        "status": 1,
+        "version": -1,
+        "name": "Seasonvar",
+        "internalName": "Seasonvar",
+        "authors": [
+            "Venice"
+        ],
+        "description": "Seasonvar.ru \u2013 russische Serien mit HD-Qualit\u00e4t",
+        "fileSize": 18608,
+        "repositoryUrl": "https://github.com/arthurdiwiwi13-a11y/seasonvar-extension",
+        "language": "ru",
+        "tvTypes": [
+            "TvSeries"
+        ],
+        "iconUrl": "https://seasonvar.ru/favicon.ico",
+        "apiVersion": 1,
+        "fileHash": "sha256-693e79e39c717cacaa2fd395e03dcfb5ebf0088da72db2c62941e8f991636618"
+    }
+]
