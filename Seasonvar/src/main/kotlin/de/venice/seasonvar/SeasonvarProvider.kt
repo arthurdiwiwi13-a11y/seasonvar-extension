@@ -29,6 +29,7 @@ class SeasonvarProvider : MainAPI() {
         private val GENERIC_MARKER = Regex("//[A-Za-z0-9+]{2,40}?={1,2}")
 
         private val SEASON_URL_REGEX = Regex("/serial-[^\"']*?-(\\d+)-+se[az]son\\.html")
+        private val SERIAL_ID_REGEX = Regex("/serial-(\\d+)-")
     }
 
     // ── Startseite ──────────────────────────────────────────
@@ -70,8 +71,13 @@ class SeasonvarProvider : MainAPI() {
             val fullUrl = if (urlPath.startsWith("http")) urlPath
             else "$mainUrl/${urlPath.trimStart('/')}"
 
+            // Poster aus der Serien-ID konstruieren
+            val poster = buildPosterFromUrl(fullUrl)
+
             results.add(
-                newTvSeriesSearchResponse(title, fullUrl, TvType.TvSeries)
+                newTvSeriesSearchResponse(title, fullUrl, TvType.TvSeries) {
+                    if (poster != null) this.posterUrl = poster
+                }
             )
         }
 
@@ -95,6 +101,7 @@ class SeasonvarProvider : MainAPI() {
 
         val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")
             ?.let { if (it.startsWith("//")) "https:$it" else it }
+            ?: buildPosterFromUrl(url)
 
         val plot = doc.selectFirst("div.pgs-sinfo-info p")?.text()?.trim()
 
@@ -108,6 +115,12 @@ class SeasonvarProvider : MainAPI() {
             this.plot = plot
             this.year = year
         }
+    }
+
+    // ── Poster aus der Serien-ID bauen ──────────────────────
+    private fun buildPosterFromUrl(url: String): String? {
+        val id = SERIAL_ID_REGEX.find(url)?.groupValues?.get(1) ?: return null
+        return "https://cdn.svstat.net/oblojka/$id.jpg"
     }
 
     private fun extractSeasonNumber(url: String, titleText: String): Int {
@@ -268,7 +281,7 @@ class SeasonvarProvider : MainAPI() {
         return doc.select("a[href*=/serial-]")
             .mapNotNull { a ->
                 val href = a.attr("href").let { if (it.startsWith("//")) "https:$it" else it }
-                val match = Regex("/serial-(\\d+)-").find(href) ?: return@mapNotNull null
+                val match = SERIAL_ID_REGEX.find(href) ?: return@mapNotNull null
 
                 val title = a.attr("title").trim().ifBlank {
                     a.selectFirst("img")?.attr("alt")?.trim().orEmpty()
@@ -280,45 +293,14 @@ class SeasonvarProvider : MainAPI() {
                     "Serie ${match.groupValues[1]}"
                 }
 
-                val poster = extractPoster(a)
+                // Poster aus der ID konstruieren
+                val poster = buildPosterFromUrl(href)
 
                 newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
                     if (poster != null) this.posterUrl = poster
                 }
             }
             .distinctBy { it.url }
-    }
-
-    private fun extractPoster(a: Element): String? {
-        val img = a.selectFirst("img")
-        if (img != null) {
-            val candidates = listOf(
-                img.attr("data-src"),
-                img.attr("data-original"),
-                img.attr("data-lazy-src"),
-                img.attr("src"),
-                img.attr("srcset").substringBefore(" ")
-            )
-            for (c in candidates) {
-                if (c.isNotBlank() && !c.startsWith("data:")) {
-                    return if (c.startsWith("//")) "https:$c" else c
-                }
-            }
-        }
-
-        val styleElements = listOfNotNull(a, a.selectFirst("div"))
-        for (el in styleElements) {
-            val style = el.attr("style")
-            if (style.contains("background-image")) {
-                val urlMatch = Regex("url\\(['\"]?(.*?)['\"]?\\)").find(style)
-                val url = urlMatch?.groupValues?.getOrNull(1)?.trim()
-                if (!url.isNullOrBlank() && !url.startsWith("data:")) {
-                    return if (url.startsWith("//")) "https:$url" else url
-                }
-            }
-        }
-
-        return null
     }
 
     private fun extractPlMap(doc: Document): Map<String, String> {
